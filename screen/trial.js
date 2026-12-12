@@ -4,6 +4,7 @@ import {action,button,heading,interval,p} from './dom.js';
 export async function trial(host,work,events) {
   const detail=document.createElement('div');
   detail.setAttribute('aria-live','polite');
+  const quiet=document.createElement('div');
   const session=work.scenarios.find(row=>row.id===work.scenario);
   let local;
   const form=interval(work.window,undefined,()=>{
@@ -34,10 +35,23 @@ export async function trial(host,work,events) {
       if(!signal.aborted) detail.textContent=error.message;
     }
   }
+  async function openQuiet() {
+    quiet.replaceChildren();
+    try {
+      const {quietPanel}=await import('./quiet.js');
+      await quietPanel(quiet,work);
+    } catch(error) {
+      quiet.textContent=error.message;
+    }
+  }
+  const quietButton=session.space==='quiet'
+    ?button('安排安静时段',openQuiet,{class:'secondary','data-quiet-open':true})
+    :null;
   host.replaceChildren(heading(3,session.title,{'data-trial':true}),
     p('样机 '+work.device+' · 参考体验 '+session.minutes+' 分钟'),
     form.block,action(button('查看采样',inspect,{'data-sample':true}),
       button('保存区间',()=>{if(form.valid())void send('window',form.input());},{class:'secondary','data-window':true}),
       button('归还样机',()=>send('cancel'),{class:'secondary','data-cancel':true})),
+    ...(quietButton?[action(quietButton),quiet]:[]),
     detail,action(sign));
 }

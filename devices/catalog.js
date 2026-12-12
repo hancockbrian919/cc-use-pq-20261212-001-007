@@ -51,9 +51,9 @@ export const units = [
 ];
 
 export const desks = [
-  {id:'north',title:'北窗体验位',spaces:['quiet','walking'],fit:57},
-  {id:'south',title:'南桌体验位',spaces:['quiet','table'],fit:61},
-  {id:'wide',title:'宽廊体验位',spaces:['walking','table'],fit:66},
+  {id:'north',title:'北窗体验位',spaces:['quiet','walking'],fit:57,neighbors:['south']},
+  {id:'south',title:'南桌体验位',spaces:['quiet','table'],fit:61,neighbors:['north']},
+  {id:'wide',title:'宽廊体验位',spaces:['walking','table'],fit:66,neighbors:[]},
 ];
 
 function get(rows,id) {
@@ -96,6 +96,7 @@ export function availableScenarios(desk) {
     title:scenario.title,
     minutes:scenario.minutes,
     mode:scenario.mode,
+    space:scenario.space,
     supported:desk.spaces.includes(scenario.space),
   }));
 }

@@ -43,7 +43,8 @@ export function openStore(path) {
   try {
     transaction(()=>{
       for (const desk of desks) init.run(desk.id,JSON.stringify({
-        id:desk.id,state:'idle',revision:0,scenario:null,device:null,window:null,lastCode:null,history:[],
+        id:desk.id,state:'idle',revision:0,scenario:null,device:null,window:null,
+        quiet:null,interference:[],lastCode:null,history:[],
       }));
     });
   } catch(error) {
@@ -71,10 +72,11 @@ export function openStore(path) {
         ensure(old.signature===signature,409,'different_order','操作号已用于另一项办理');
         return {...decode(old),reused:true};
       }
-      const {next,document}=transition(group(id));
+      const {next,document,receipt}=transition(group(id));
       if (document) record.run(document.code,JSON.stringify(document));
       updateDesk.run(JSON.stringify(next),id);
-      const response={id,state:next.state,revision:next.revision,record:document?.code??null};
+      const response={id,state:next.state,revision:next.revision,record:document?.code??null,
+        ...(receipt?{quiet:receipt}:{})};
       order.run(key,signature,JSON.stringify(response));
       return {...response,reused:false};
     });

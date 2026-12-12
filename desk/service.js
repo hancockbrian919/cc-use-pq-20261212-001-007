@@ -1,12 +1,13 @@
 import {availableScenarios,suggestions} from '../devices/catalog.js';
-import {adjust,attempt,choose,ensure,requireDesk,requireHeld,requireScenario,requireUnit,versionIs} from '../trials/rules.js';
+import {adjust,attempt,choose,ensure,requireDesk,requireHeld,requireScenario,requireUnit,reserveQuiet,versionIs} from '../trials/rules.js';
 import {compare,indexRecord,print,sign} from '../trials/records.js';
 import {bands} from '../trials/analysis.js';
 import {openStore} from './store.js';
 import {deviceIndex,unitOverview} from '../devices/inspection.js';
+import {neighborQuiet} from '../devices/quiet.js';
 
 function clear(trial) {
-  return {...trial,state:'idle',scenario:null,device:null,window:null};
+  return {...trial,state:'idle',scenario:null,device:null,window:null,quiet:null,interference:[]};
 }
 
 export function experience(path,clock=()=>new Date()) {
@@ -32,14 +33,30 @@ export function experience(path,clock=()=>new Date()) {
     const result = attempt(row,input);
     return {...result,bands:bands(requireScenario(row.scenario),result),revision:row.revision};
   }
+  function quietBoard(id) {
+    requireDesk(id);
+    const groups=store.all();
+    const current=groups.find(row=>row.id===id);
+    return {
+      quiet:current.quiet,
+      interference:current.interference,
+      neighbors:neighborQuiet(id,groups),
+    };
+  }
   function dispatch(id,kind,key,input) {
     return store.mutate(id,kind,key,input,trial=>{
       versionIs(trial,input.revision);
       const at=clock().toISOString();
       let next;
       let document;
+      let receipt;
       if (kind==='choose') next=choose(trial,input,occupied(id));
       else if (kind==='window') next=adjust(trial,input);
+      else if (kind==='quiet') {
+        const result=reserveQuiet(trial,input,store.all());
+        next=result.next;
+        receipt=result.receipt;
+      }
       else if (kind==='cancel') {
         requireHeld(trial);
         next=clear(trial);
@@ -49,7 +66,7 @@ export function experience(path,clock=()=>new Date()) {
         next={...clear(trial),lastCode:document.code};
       }
       const history=[...trial.history,{kind,at,old:trial.device,device:next.device,record:document?.code??null}];
-      return {next:{...next,history,revision:trial.revision+1},document};
+      return {next:{...next,history,revision:trial.revision+1},document,receipt};
     });
   }
   function inventory(filter) {
@@ -62,7 +79,7 @@ export function experience(path,clock=()=>new Date()) {
     return unitOverview(store.all()).find(row => row.id === id);
   }
   return {
-    rooms,work,devices,sample,dispatch,inventory,inspect,
+    rooms,work,devices,sample,quietBoard,dispatch,inventory,inspect,
     timeline:id=>store.group(id).history,
     signed:store.signed,
     records:()=>store.records().map(indexRecord),

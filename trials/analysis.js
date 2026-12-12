@@ -1,4 +1,5 @@
 import {demoSignals} from '../devices/catalog.js';
+import {overlaps} from '../devices/quiet.js';
 
 const quotient = (numerator,denominator) => denominator ? Math.round(numerator*1000/denominator)/10 : null;
 
@@ -9,7 +10,9 @@ function median(values) {
   return sorted.length%2 ? sorted[midpoint] : (sorted[midpoint-1]+sorted[midpoint])/2;
 }
 
-export function classify(row,scenario) {
+// 互扰片段内的事件由环境串音导致，不能归咎为样机漏报
+export function classify(row,scenario,interference=[]) {
+  if (interference.some(range=>overlaps({from:row.second,through:row.second+1},range))) return 'cross';
   if (!row.registered) return 'missed';
   if (row.quality < scenario.minQuality) return 'quality';
   if (row.response > scenario.maxLatency) return 'late';
@@ -17,7 +20,7 @@ export function classify(row,scenario) {
 }
 
 function aggregate(rows) {
-  const classes={valid:0,missed:0,quality:0,late:0};
+  const classes={valid:0,missed:0,quality:0,late:0,cross:0};
   for (const row of rows) classes[row.result]++;
   const valid=rows.filter(row=>row.result==='valid');
   return {
@@ -29,17 +32,18 @@ function aggregate(rows) {
   };
 }
 
-export function observations(scenario,device,window) {
+export function observations(scenario,device,window,interference=[]) {
   const source=demoSignals(scenario,device);
   const included=source.filter(row=>row.second>=window.from && row.second<window.through)
-    .map(row=>({...row,result:classify(row,scenario)}));
+    .map(row=>({...row,result:classify(row,scenario,interference)}));
   const outcome=aggregate(included);
+  const clear=included.filter(row=>row.result!=='cross');
   return {
     window,
     included,
     ...outcome,
     coverage:quotient(included.length,source.length),
-    sufficient:outcome.considered>=scenario.minSamples && outcome.counts.valid>=Math.ceil(scenario.minSamples/2),
+    sufficient:clear.length>=scenario.minSamples && outcome.counts.valid>=Math.ceil(scenario.minSamples/2),
   };
 }
 
@@ -93,6 +97,7 @@ export function bands(scenario, summary) {
       through:activeThrough,
       valid:measured.counts.valid,
       considered:measured.considered,
+      cross:measured.counts.cross,
       medianLatency:measured.medianLatency,
     });
   }

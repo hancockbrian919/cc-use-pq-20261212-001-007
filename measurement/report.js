@@ -72,7 +72,10 @@ export function markdown(report) {
       '### 请求时间线','',...trafficTable(variant),'');
   }
   lines.push('## 体验核对','','签发记录 '+split.outcome.records.length+' 份。',
-    '样机领取响应中断后通过原操作号确认。两种构建的采样、领用与对照结果一致。','');
+    '样机领取响应中断后通过原操作号确认。两种构建的采样、领用与对照结果一致。',
+    '拆包版安静条件流程（打开面板到得出下一时段）额外脚本 '+format(split.quietWire.script)+
+      ' 字节、数据 '+format(split.quietWire.data)+' 字节，合计实传 '+format(split.quietWire.wire)+
+      ' 字节，上限 14,000；不读取未受影响体验位的历史。','');
   return lines.join('\n');
 }
 

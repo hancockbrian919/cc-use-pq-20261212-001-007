@@ -1,6 +1,6 @@
 import {heading,item,list,p} from './dom.js';
 
-const results={valid:'有效',missed:'无响应',quality:'信号弱',late:'超时',excluded:'区间外'};
+const results={valid:'有效',missed:'无响应',quality:'信号弱',late:'超时',cross:'环境互扰',excluded:'区间外'};
 const direction={left:'左侧在本次对照中领先',right:'右侧在本次对照中领先',tie:'两侧结果相同',
   insufficient:'有效样本不足，无法判断'};
 
@@ -14,6 +14,9 @@ export function displayComparison(host,data) {
     p('共同纳入 '+data.common+' 条 · 双侧有效 '+data.numberOfSharedSuccesses+' 条'),
     p('有效率 '+data.rates.left+'% / '+data.rates.right+'%'),
     p('有效响应中位数 '+data.latency.left+' ms / '+data.latency.right+' ms'),
+    p('左侧实际听清 '+(data.left.heard.length?data.left.heard.map(r=>r.from+'–'+r.through+' 秒').join('、'):'无')+
+      ' · 右侧实际听清 '+(data.right.heard.length?data.right.heard.map(r=>r.from+'–'+r.through+' 秒').join('、'):'无'),
+      {'data-heard':true,class:'hint'}),
     list(data.rows.map(row=>item(heading(4,row.id+' · '+row.second+' 秒'),
       p(results[row.left]+' / '+results[row.right]),
       ...(row.lagDifference===null?[]:[p('右侧比左侧 '+row.lagDifference+' ms',{class:'hint'})])))));

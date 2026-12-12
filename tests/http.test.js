@@ -85,6 +85,38 @@ test('browser API handles short sampling, stale writes, downloads and absence of
   assert.equal(await response.text(),model.printable('north-4'));
 });
 
+test('quiet condition API arbitrates neighbor slots and replays the same receipt',async t=>{
+  const {model,post,send}=await application(t);
+  const board=await send('/api/room/north/quiet');
+  assert.equal(board.status,200);
+  assert.deepEqual(board.body,{quiet:null,interference:[],neighbors:[]});
+  await post('north','choose','quiet-north-pick',{device:'iris-east',scenario:'captions',revision:0});
+  await post('south','choose','quiet-south-pick',{device:'sparrow',scenario:'captions',revision:0});
+  const granted=await post('north','quiet','quiet-north-slot',{revision:1,from:0,through:12});
+  assert.equal(granted.status,201);
+  assert.equal(granted.body.quiet.granted,true);
+  // 错峰时段并行可用
+  const parallel=await post('south','quiet','quiet-south-slot',{revision:1,from:12,through:24});
+  assert.equal(parallel.body.quiet.granted,true);
+  // 同一安静时段不得承诺给互扰的两场
+  const clash=await post('south','quiet','quiet-south-clash',{revision:2,from:6,through:18});
+  assert.equal(clash.status,201);
+  assert.equal(clash.body.quiet.granted,false);
+  assert.deepEqual(clash.body.quiet.holders.map(row=>row.id),['north']);
+  assert.deepEqual(clash.body.quiet.interference,[{from:6,through:12}]);
+  // 原操作号重取回执，不重复登记互扰
+  const replay=await post('south','quiet','quiet-south-clash',{revision:2,from:6,through:18});
+  assert.equal(replay.status,200);
+  assert.equal(replay.body.reused,true);
+  assert.deepEqual(model.work('south').interference,[{from:6,through:12}]);
+  // 安静面板只暴露相邻工位，不请求未受影响体验位
+  const view=await send('/api/room/south/quiet');
+  assert.deepEqual(view.body.neighbors.map(row=>row.id),['north']);
+  assert.deepEqual(view.body.quiet,{from:12,through:24});
+  const wide=await send('/api/room/wide/quiet');
+  assert.deepEqual(wide.body.neighbors,[]);
+});
+
 test('public API reports user-facing status without writing an unrecognized operation',async t=>{
   const {model,send,post}=await application(t);
   for(const [path,status,code] of [

@@ -12,18 +12,20 @@ import {markdown} from './report.js';
 const manifest=JSON.parse(await readFile('dist/manifest.json','utf8'));
 const browser=await chromium.launch({args:['--no-sandbox','--disable-dev-shm-usage']});
 const featureStages={
-  room:'open',trial:'claim',samples:'sample',archive:'signature',comparison:'comparison',timeline:'timeline', 'unit-index':'inventory','unit-detail':'inspection',
+  room:'open',trial:'claim',samples:'sample',quiet:'quiet',archive:'signature',comparison:'comparison',timeline:'timeline', 'unit-index':'inventory','unit-detail':'inspection',
 };
 const requests={
   '/api/room/north':'open',
   '/api/room/north/devices':'open',
   '/api/room/north/sample':'sample',
   '/api/records':'signature',
-  '/api/record/north-4':'signature',
+  '/api/record/north-5':'signature',
   '/api/compare':'comparison',
   '/api/room/north/timeline':'timeline',
   '/api/units':'inventory',
   '/api/unit/iris-east':'inspection',
+  '/api/room/north/quiet':'quiet',
+  '/api/room/south/quiet':'quiet',
 };
 
 function phasesAreCorrect(variant,rows) {
@@ -42,6 +44,21 @@ function phasesAreCorrect(variant,rows) {
   }
 }
 
+// 拆包版从打开安静条件到得出下一时段：额外脚本与数据实传不超过 14,000 字节
+function quietBudgetEnforced(rows) {
+  const quiet=rows.filter(row=>row.phase==='quiet');
+  const chunk=quiet.filter(row=>row.category==='script');
+  const endpoints=quiet.filter(row=>row.path.endsWith('/quiet'));
+  const wire=chunk.concat(endpoints).reduce((sum,row)=>sum+row.wire,0);
+  assert.ok(wire<=14000,'安静条件流程实传 '+wire+' 字节，超出 14,000 上限');
+  // 不请求未受影响体验位（宽廊）的任何历史
+  assert.equal(rows.filter(row=>row.path.includes('/wide')).length,0);
+  // 安静条件只读取相邻工位面板，不触碰流水或档案历史
+  assert.equal(quiet.filter(row=>row.path.endsWith('/timeline')||row.path.startsWith('/api/records')).length,0);
+  return {wire,script:chunk.reduce((sum,row)=>sum+row.wire,0),
+    data:endpoints.reduce((sum,row)=>sum+row.wire,0)};
+}
+
 async function visit(variant) {
   let tick=0;
   const model=experience(':memory:',()=>new Date(Date.UTC(2026,11,12,9,0,tick++)));
@@ -58,12 +75,13 @@ async function visit(variant) {
     const lab=await trace(context,page,origin);
     const result=await walk(page,model,lab,origin);
     phasesAreCorrect(variant,result.requests);
+    const quietWire=variant==='split'?quietBudgetEnforced(result.requests):null;
     assert.deepEqual(errors,[]);
     for(const metrics of [result.initial,result.end]) assert.equal(metrics.display.viewport,metrics.display.content);
     const layout=stability(result.end.display.layout);
     assert.ok(layout<=.1,'累积布局偏移 '+layout);
     return {buckets:phases(result.requests),waterfall:waterfall(result.requests),layout,
-      initial:result.initial,runtime:result.end.values,outcome:result.result};
+      initial:result.initial,runtime:result.end.values,outcome:result.result,quietWire};
   } finally {
     await context.close();
     await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));

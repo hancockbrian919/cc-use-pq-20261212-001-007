@@ -1,6 +1,6 @@
 import {get} from './api.js';
 import {action,box,button,heading,item,list,p} from './dom.js';
-const labels={choose:'领取样机',window:'调整采样区间',cancel:'归还样机',sign:'签发体验记录'};
+const labels={choose:'领取样机',window:'调整采样区间',quiet:'安排安静时段',cancel:'归还样机',sign:'签发体验记录'};
 
 export async function timeline(host,id,signal,back) {
   const data=await get('room/'+id+'/timeline',{signal});

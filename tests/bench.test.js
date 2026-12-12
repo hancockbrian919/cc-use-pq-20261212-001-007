@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {desks,units,scenarios,compatibility,demoSignals,suggestions} from '../devices/catalog.js';
 import {unitOverview,deviceIndex} from '../devices/inspection.js';
 import {bands,classify,compareRuns,observations} from '../trials/analysis.js';
+import {heardRanges,interferenceFrom,mergeRanges,nextQuiet,overlaps} from '../devices/quiet.js';
 import {experience} from '../desk/service.js';
 
 const north=desks[0];
@@ -107,7 +108,7 @@ test('sample windows are half-open and statistics ignore rejected records',()=>{
   assert.equal(entire.medianLatency,530);
   assert.equal(entire.minQuality,79);
   assert.equal(entire.sufficient,true);
-  assert.deepEqual(entire.counts,{valid:4,missed:1,quality:1,late:0});
+  assert.deepEqual(entire.counts,{valid:4,missed:1,quality:1,late:0,cross:0});
   assert.deepEqual(segment.included.map(row=>row.second),[5,8,12]);
   assert.equal(segment.coverage,50);
   assert.equal(segment.sufficient,false);
@@ -389,4 +390,180 @@ test('revision checks and receipt survive a reopen on the native SQLite database
   assert.equal(last.inspect('iris-east').holder,null);
   assert.equal(last.dispatch('north','sign','persist-sign',{revision:1}).record,'north-2');
   assert.equal(last.records().length,1);
+});
+
+test('quiet windows stay disjoint: parallel grants and conflict arbitration',t=>{
+  const model=fixture(t);
+  const north=operator(model,'north');
+  const south=operator(model,'south');
+  north.choose('iris-east');
+  south.choose('sparrow');
+  // 两段互不重叠的安静时段可并行签发
+  const first=model.dispatch('north','quiet','north-quiet-1',{revision:1,from:0,through:12});
+  assert.equal(first.quiet.granted,true);
+  assert.deepEqual(first.quiet.window,{from:0,through:12});
+  assert.equal(model.work('north').quiet.from,0);
+  const second=model.dispatch('south','quiet','south-quiet-1',{revision:1,from:12,through:24});
+  assert.equal(second.quiet.granted,true);
+  // 同一安静时段不能同时承诺给互相干扰的两场
+  const clash=model.dispatch('south','quiet','south-quiet-2',{revision:2,from:6,through:18});
+  assert.equal(clash.quiet.granted,false);
+  assert.deepEqual(clash.quiet.holders.map(row=>row.id),['north']);
+  assert.deepEqual(clash.quiet.interference,[{from:6,through:12}]);
+  assert.deepEqual(clash.quiet.heard,[{from:12,through:18}]);
+  assert.deepEqual(clash.quiet.window,{from:12,through:24});
+  // 被拒后南桌自身安静时段未被改写，版次仍推进且互扰已登记
+  assert.deepEqual(model.work('south').quiet,{from:12,through:24});
+  assert.deepEqual(model.work('south').interference,[{from:6,through:12}]);
+  // 回执可凭原操作号重取且不会重复登记互扰
+  const replay=model.dispatch('south','quiet','south-quiet-2',{revision:2,from:6,through:18});
+  assert.equal(replay.reused,true);
+  assert.deepEqual(model.work('south').interference,[{from:6,through:12}]);
+});
+
+test('next available slot skips neighbor reservations and never reads unaffected stations',()=>{
+  const groups=[
+    {id:'north',quiet:{from:2,through:8}},
+    {id:'south',quiet:{from:10,through:16}},
+    {id:'wide',quiet:{from:3,through:20}},
+  ];
+  // 南桌只与北窗相邻：宽廊的预约对它不可见，也不参与推荐计算
+  assert.deepEqual(nextQuiet('south',{from:0,through:4},groups,24),{from:8,through:12});
+  assert.deepEqual(nextQuiet('south',{from:0,through:2},groups,24),{from:0,through:2});
+  assert.deepEqual(interferenceFrom('south',{from:4,through:14},groups),[{from:4,through:8}]);
+  // 宽廊没有相邻工位：任何安静时段都可立即开始，且不读取别的体验位历史
+  assert.deepEqual(nextQuiet('wide',{from:0,through:4},groups,24),{from:0,through:4});
+  assert.deepEqual(interferenceFrom('wide',{from:4,through:14},groups),[]);
+  assert.deepEqual(mergeRanges([{from:1,through:4},{from:4,through:9},{from:12,through:13}]),
+    [{from:1,through:9},{from:12,through:13}]);
+  assert.equal(overlaps({from:0,through:5},{from:5,through:9}),false);
+  assert.equal(overlaps({from:0,through:6},{from:5,through:9}),true);
+});
+
+test('cross interference marks samples but is never counted as a device miss',t=>{
+  const model=fixture(t);
+  const north=operator(model,'north');
+  const south=operator(model,'south');
+  north.choose('iris-east');
+  south.choose('sparrow');
+  model.dispatch('north','quiet','north-block-order',{revision:1,from:0,through:14});
+  // 南桌先按时开始在不互扰的时段，独立完成的片段保留
+  model.dispatch('south','quiet','south-clear-order',{revision:1,from:14,through:24});
+  // 再申请一段与北窗重叠的时段：冲突被拒，但互扰片段被登记
+  const clash=model.dispatch('south','quiet','south-late-order',{revision:2,from:8,through:20});
+  assert.equal(clash.quiet.granted,false);
+  assert.equal(model.work('south').revision,3);
+  const southWork=model.work('south');
+  assert.deepEqual(southWork.interference,[{from:8,through:14}]);
+  const preview=model.sample('south',{from:0,through:24});
+  assert.deepEqual(preview.included.filter(row=>row.result==='cross').map(row=>row.id),['S3','S4']);
+  assert.equal(preview.counts.cross,2);
+  assert.equal(preview.counts.missed,1);
+  // 互扰样本既不算有效也不算漏报；样机本身只产生 1 个有效响应，门槛不被串音凑够
+  assert.equal(preview.sufficient,false);
+  refused('insufficient',()=>south.sign());
+  // 北窗样机在同一时段的无响应仍如实记为漏报，不被互扰掩盖
+  const northPreview=model.sample('north',{from:0,through:24});
+  assert.equal(northPreview.counts.cross,0);
+  assert.equal(northPreview.counts.missed,1);
+  assert.equal(northPreview.sufficient,true);
+  const record=model.signed(north.sign().record);
+  assert.deepEqual(record.heard,[{from:0,through:24}]);
+  assert.deepEqual(record.interference,[]);
+  const text=model.printable(record.code);
+  assert.ok(text.includes('互扰片段 无'));
+  assert.ok(text.includes('实际听清范围 0–24 秒'));
+});
+
+test('quiet action refuses non-quiet tasks and idle desks, and only exposes neighbors',t=>{
+  const model=fixture(t);
+  const south=operator(model,'south');
+  refused('idle',()=>model.dispatch('south','quiet','early-quiet-order',{revision:0,from:0,through:10}));
+  south.choose('loop','gestures');
+  refused('quiet_task',()=>model.dispatch('south','quiet','gesture-quiet-order',{revision:1,from:0,through:10}));
+  const board=model.quietBoard('south');
+  assert.deepEqual(board.neighbors,[]);
+  assert.equal(board.quiet,null);
+  // 宽廊没有相邻工位，安静面板不返回未受影响工位的任何数据
+  assert.deepEqual(model.quietBoard('wide'),{quiet:null,interference:[],neighbors:[]});
+});
+
+test('two stations start on time with disjoint slots, then a delayed start collides',t=>{
+  const model=fixture(t);
+  const north=operator(model,'north');
+  const south=operator(model,'south');
+  north.choose('iris-east');
+  south.choose('sparrow');
+  // 各给一台合适样机，同时开始、错峰并行
+  model.dispatch('north','quiet','on-time-north-order',{revision:1,from:0,through:12});
+  model.dispatch('south','quiet','on-time-south-order',{revision:1,from:12,through:24});
+  const board=model.quietBoard('south');
+  assert.deepEqual(board.neighbors,[{id:'north',title:desks[0].title,window:{from:0,through:12}}]);
+  // 南桌延后重新安排，撞上北窗时段
+  const delayed=model.dispatch('south','quiet','delayed-south-order',{revision:2,from:6,through:18});
+  assert.equal(delayed.quiet.granted,false);
+  assert.equal(delayed.revision,3);
+  assert.deepEqual(delayed.quiet.interference,[{from:6,through:12}]);
+  assert.deepEqual(delayed.quiet.heard,[{from:12,through:18}]);
+  // 推荐下一时段，确认后两场继续错峰
+  const follow=model.dispatch('south','quiet','follow-south-order',
+    {revision:3,from:delayed.quiet.window.from,through:delayed.quiet.window.through});
+  assert.equal(follow.quiet.granted,true);
+  assert.equal(follow.revision,4);
+  assert.deepEqual(follow.quiet.window,{from:12,through:24});
+  // 已登记的互扰片段保留，实际听清范围按采样窗口扣除串音
+  assert.deepEqual(model.work('south').interference,[{from:6,through:12}]);
+  // 北窗记录不含串音，按实际听清范围完整签发
+  const northRecord=model.signed(north.sign().record);
+  assert.deepEqual(northRecord.interference,[]);
+  assert.deepEqual(northRecord.heard,[{from:0,through:24}]);
+  // 南桌互扰片段 6–12 内的样本记为 cross（半开区间不含第 12 秒），样机自身的漏报 S5 仍保留为 missed
+  const southView=model.sample('south',{from:0,through:24});
+  assert.deepEqual(southView.included.filter(row=>row.result==='cross').map(row=>row.id),['S3']);
+  assert.equal(southView.counts.cross,1);
+  assert.equal(southView.counts.missed,1);
+});
+
+test('signed record keeps heard ranges and interference notes through comparison',t=>{
+  const model=fixture(t);
+  const north=operator(model,'north');
+  const south=operator(model,'south');
+  north.choose('iris-east');
+  south.choose('sparrow');
+  // 按时开始的两段互不重叠
+  model.dispatch('north','quiet','cmp-north-order',{revision:1,from:0,through:12});
+  model.dispatch('south','quiet','cmp-south-order',{revision:1,from:20,through:24});
+  // 南桌一次延后申请只与北窗短暂重叠，仅 S3 落入互扰片段，仍满足签发门槛
+  const clash=model.dispatch('south','quiet','cmp-clash-order',{revision:2,from:6,through:10});
+  assert.equal(clash.quiet.granted,false);
+  assert.deepEqual(model.work('south').interference,[{from:6,through:10}]);
+  assert.equal(model.sample('south',{from:0,through:24}).sufficient,true);
+  const southRecord=model.signed(south.sign().record);
+  assert.equal(southRecord.summary.counts.cross,1);
+  assert.equal(southRecord.summary.counts.missed,1);
+  assert.deepEqual(southRecord.heard,[{from:0,through:6},{from:10,through:24}]);
+  const northRecord=model.signed(north.sign().record);
+  const comparison=model.comparison(northRecord.code,southRecord.code);
+  assert.equal(comparison.comparable,true);
+  assert.deepEqual(comparison.left.heard,[{from:0,through:24}]);
+  assert.deepEqual(comparison.right.heard,[{from:0,through:6},{from:10,through:24}]);
+  assert.deepEqual(comparison.right.interference,[{from:6,through:10}]);
+  assert.equal(comparison.rows.find(row=>row.id==='S3').right,'cross');
+});
+
+test('heard ranges subtract interference and keep window without interference intact',()=>{
+  assert.deepEqual(heardRanges({from:0,through:24},[{from:8,through:14}]),
+    [{from:0,through:8},{from:14,through:24}]);
+  assert.deepEqual(heardRanges({from:0,through:24},[]),[{from:0,through:24}]);
+  assert.deepEqual(heardRanges({from:2,through:10},[{from:0,through:4}]),[{from:4,through:10}]);
+  assert.deepEqual(heardRanges({from:0,through:6},[{from:0,through:6}]),[]);
+});
+
+test('classify prioritizes cross interference over device-level misses',()=>{
+  const missed={registered:false,quality:40,response:999,second:5};
+  assert.equal(classify(missed,captions,[{from:4,through:6}]),'cross');
+  assert.equal(classify({...missed,second:7},captions,[{from:4,through:6}]),'missed');
+  const valid={registered:true,quality:90,response:300,second:5};
+  assert.equal(classify(valid,captions,[{from:4,through:6}]),'cross');
+  assert.equal(classify(valid,captions,[]),'valid');
 });
